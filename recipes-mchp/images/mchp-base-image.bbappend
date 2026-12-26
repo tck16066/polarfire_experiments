@@ -1,4 +1,4 @@
-IMAGE_INSTALL:append = " counter-overlay"
+IMAGE_INSTALL:append = " counter-overlay kernel-module-tkemp-counter tkemp-counter-load"
 
 # Keep root's empty-password login working across a reflash: the vendor
 # local.conf sets EXTRA_USERS_PARAMS="passwd-expire root;", which writes

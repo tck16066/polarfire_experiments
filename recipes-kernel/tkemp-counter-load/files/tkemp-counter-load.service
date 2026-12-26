@@ -1,0 +1,12 @@
+[Unit]
+Description=Load the tkemp counter platform driver
+After=counter-overlay.service
+Wants=counter-overlay.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/sbin/modprobe tkemp-counter
+
+[Install]
+WantedBy=multi-user.target
