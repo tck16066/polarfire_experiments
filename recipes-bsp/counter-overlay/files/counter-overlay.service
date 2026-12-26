@@ -1,0 +1,13 @@
+[Unit]
+Description=Apply the counter device-tree overlay via configfs
+RequiresMountsFor=/sys/kernel/config
+After=sys-kernel-config.mount
+ConditionPathExists=!/sys/kernel/config/device-tree/overlays/counter
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'mkdir -p /sys/kernel/config/device-tree/overlays/counter && cat /boot/overlays/counter_overlay.dtbo > /sys/kernel/config/device-tree/overlays/counter/dtbo'
+
+[Install]
+WantedBy=multi-user.target

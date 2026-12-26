@@ -1,0 +1,116 @@
+#!/bin/sh
+#
+# tkemp initramfs /init  (phase 2)
+#
+# PID 1 from the initramfs bundled in the kernel image.
+#   1. mount pseudo filesystems, wait for the root partition
+#   2. best-effort update: if the update server answers, fetch
+#      rootfs.ext4 + its sha256, verify, dd it to /dev/mmcblk0p3 and
+#      resize2fs so the filesystem fills the partition again
+#   3. switch_root into /dev/mmcblk0p3 (/sbin/init)
+# Any update failure is non-fatal: boot whatever is on the card.
+
+PATH=/sbin:/usr/sbin:/bin:/usr/bin
+export PATH
+
+ROOTDEV=/dev/mmcblk0p3
+NEWROOT=/newroot
+SERVER=http://192.168.1.152:8081
+MARKER=/etc/tkemp-update.sha256
+
+log() { echo "tkemp-initramfs: $*" > /dev/kmsg 2>/dev/null; }
+
+mkdir -p /proc /sys /dev /newroot /tmp
+
+mount -t proc     proc     /proc  2>/dev/null
+mount -t sysfs    sysfs    /sys   2>/dev/null
+mount -t devtmpfs devtmpfs /dev   2>/dev/null
+
+log "running"
+
+# MMC probing is asynchronous: wait for the root partition node.
+n=0
+while [ ! -b $ROOTDEV ] && [ $n -lt 100 ]; do
+	usleep 100000
+	n=$((n + 1))
+done
+
+mount -t ext4 $ROOTDEV $NEWROOT || {
+	log "cannot mount $ROOTDEV -- dropping to shell"
+	exec /bin/sh
+}
+
+# ---- best-effort update ---------------------------------------------------
+# applied == sha256 of the image last written to the card (marker file on
+# the rootfs).  If the server offers the same image, skip the download.
+applied=$(cat $NEWROOT$MARKER 2>/dev/null)
+log "applied=${applied:-none}"
+
+# The kernel calls the ethernet interface eth0; systemd/udev renames it to
+# end0 only after switch_root, so pick whatever non-virtual netdev exists.
+IFACE=""
+for d in /sys/class/net/*; do
+	name=${d##*/}
+	case "$name" in
+		lo|sit0) ;;
+		*) IFACE=$name ;;
+	esac
+done
+log "iface=${IFACE:-none}"
+
+if [ -n "$IFACE" ] && ip link set $IFACE up 2>/dev/null; then
+	log "$IFACE up"
+	# wait for the PHY to bring the link up
+	n=0
+	while [ "$(cat /sys/class/net/$IFACE/carrier 2>/dev/null)" != "1" ] && [ $n -lt 100 ]; do
+		usleep 100000
+		n=$((n + 1))
+	done
+	log "carrier=$(cat /sys/class/net/$IFACE/carrier 2>/dev/null)"
+
+	udhcpc -i $IFACE -q -n -t 3 -T 2 -s /etc/udhcpc.d/50default 2>/dev/null
+	log "udhcpc rc=$? addr=$(ip -4 addr show $IFACE 2>/dev/null | awk '/inet /{print $2}' | tr '\n' ' ')"
+else
+	log "ip link set $IFACE failed"
+fi
+
+if wget -q -T 3 -O /tmp/rootfs.sha256 $SERVER/rootfs.ext4.sha256 2>/dev/null; then
+	want=$(awk '{print $1}' /tmp/rootfs.sha256)
+	log "sha file ok want=$want"
+
+	if [ -n "$want" ] && [ "$want" != "$applied" ]; then
+		log "fetching image"
+		if wget -q -T 30 -O /tmp/rootfs.ext4 $SERVER/rootfs.ext4 2>/dev/null; then
+			got=$(sha256sum /tmp/rootfs.ext4 | awk '{print $1}')
+			log "got=$got"
+			if [ "$got" = "$want" ]; then
+				log "sha256 ok -- writing $ROOTDEV"
+				umount $NEWROOT
+				dd if=/tmp/rootfs.ext4 of=$ROOTDEV bs=1M 2>/dev/null
+				sync
+				resize2fs $ROOTDEV
+				mount -t ext4 $ROOTDEV $NEWROOT || {
+					log "remount failed -- dropping to shell"
+					exec /bin/sh
+				}
+				echo "$want" > $NEWROOT$MARKER
+				sync
+				log "update complete"
+			else
+				log "sha256 mismatch -- keeping existing rootfs"
+			fi
+		else
+			log "download failed -- keeping existing rootfs"
+		fi
+	fi
+else
+	log "no update server -- booting existing rootfs"
+fi
+
+# ---- hand over ------------------------------------------------------------
+mkdir -p $NEWROOT/proc $NEWROOT/sys $NEWROOT/dev
+mount --move /dev  $NEWROOT/dev
+mount --move /proc $NEWROOT/proc
+mount --move /sys  $NEWROOT/sys
+
+exec switch_root $NEWROOT /sbin/init
