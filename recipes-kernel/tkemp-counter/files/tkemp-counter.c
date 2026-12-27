@@ -4,7 +4,7 @@
  *
  * Hardware: counter_axi_slave.v @ 0x60020000 (FIC0 slave2), compatible "tkemp,counter".
  *   0x00 COUNTER    RO  increments at 1 Hz
- *   0x04 BASE       RW  byte-strobed store (not yet added to counter - stage 2)
+ *   0x04 BASE       RW  byte-strobed store; sysfs "base" attr (RW) + char write
  *   0x0C HEARTBEAT  RO  increments every ACLK (125 MHz) - liveness
  *
  * Char device /dev/tkemp-counter (misc):
@@ -204,8 +204,9 @@ static void tkemp_remove(struct platform_device *pdev)
 }
 
 /*
- * sysfs: expose the counter as a cat-able read-only attribute at
- * /sys/bus/platform/devices/60020000.tkemp-counter/counter
+ * sysfs: expose COUNTER (read-only) and BASE (read-write) as
+ * cat-able attributes at
+ * /sys/bus/platform/devices/60020000.tkemp-counter/{counter,base}
  */
 static ssize_t counter_show(struct device *dev,
                 struct device_attribute *attr, char *buf)
@@ -216,8 +217,31 @@ static ssize_t counter_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(counter);
 
+static ssize_t base_show(struct device *dev,
+             struct device_attribute *attr, char *buf)
+{
+    struct tkemp_counter *tc = dev_get_drvdata(dev);
+
+    return sysfs_emit(buf, "%u\n", readl(tc->regs + REG_BASE));
+}
+
+static ssize_t base_store(struct device *dev,
+              struct device_attribute *attr,
+              const char *buf, size_t count)
+{
+    struct tkemp_counter *tc = dev_get_drvdata(dev);
+    unsigned int val;
+
+    if (kstrtouint(buf, 10, &val))
+        return -EINVAL;
+    writel(val, tc->regs + REG_BASE);
+    return count;
+}
+static DEVICE_ATTR_RW(base);
+
 static struct attribute *tkemp_counter_attrs[] = {
     &dev_attr_counter.attr,
+    &dev_attr_base.attr,
     NULL,
 };
 
