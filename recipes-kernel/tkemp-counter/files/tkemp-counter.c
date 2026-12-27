@@ -3,8 +3,8 @@
  * tkemp-counter.c - platform driver + char device for the tkemp counter AXI slave.
  *
  * Hardware: counter_axi_slave.v @ 0x60020000 (FIC0 slave2), compatible "tkemp,counter".
- *   0x00 COUNTER    RO  increments at 1 Hz
- *   0x04 BASE       RW  byte-strobed store; sysfs "base" attr (RW) + char write
+ *   0x00 COUNTER    RO  reads as BASE + free-running count (1 Hz on top of BASE)
+ *   0x04 BASE       RW  base offset; byte-strobed store; sysfs "base" attr (RW) + char write
  *   0x0C HEARTBEAT  RO  increments every ACLK (125 MHz) - liveness
  *
  * Char device /dev/tkemp-counter (misc):
