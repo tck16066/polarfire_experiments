@@ -5,13 +5,14 @@
  * Hardware: counter_axi_slave.v @ 0x60020000 (FIC0 slave2), compatible "tkemp,counter".
  *   0x00 COUNTER    RO  reads as BASE + free-running count (1 Hz on top of BASE)
  *   0x04 BASE       RW  base offset; byte-strobed store; sysfs "base" attr (RW) + char write
+ *   0x08 IRQ_STATUS RO  1 = increment pending since last W1C; write 1 clears (W1C)
  *   0x0C HEARTBEAT  RO  increments every ACLK (125 MHz) - liveness
  *
  * Char device /dev/tkemp-counter (misc):
  *   read()   -> COUNTER as decimal ASCII (cat-friendly)
  *   write()  -> BASE from decimal ASCII
  *   ioctl()  -> binary u32 access to COUNTER/BASE/HEARTBEAT
- *   poll()   -> stub; no interrupt source yet (see TODO)
+ *   poll()   -> EPOLLIN|EPOLLRDNORM while an increment is pending (IRQ-driven)
  */
 
 #include <linux/module.h>
@@ -21,6 +22,7 @@
 #include <linux/fs.h>
 #include <linux/uaccess.h>
 #include <linux/poll.h>
+#include <linux/interrupt.h>
 #include <linux/wait.h>
 #include <linux/slab.h>
 #include <linux/kernel.h>
@@ -32,6 +34,7 @@
 
 #define REG_COUNTER    0x00
 #define REG_BASE       0x04
+#define REG_IRQ_STATUS 0x08
 #define REG_HEARTBEAT  0x0C
 
 #define TKEMP_IOC_MAGIC 'k'
@@ -43,8 +46,8 @@
 struct tkemp_counter {
     void __iomem      *regs;
     struct miscdevice  miscdev;
-    wait_queue_head_t  wq;   /* TODO: IRQ handler will wake this */
-    /* TODO: int irq; */
+    wait_queue_head_t  wq;   /* woken by the IRQ handler on each increment */
+    int                irq;
 };
 
 /* Single counter device in this system. */
@@ -122,17 +125,34 @@ static long tkemp_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
     }
 }
 
+/*
+ * IRQ handler. The hardware IRQ is a held level: pending is set on each 1 Hz
+ * increment and cleared by W1C to 0x08. Acknowledging by writing 1 deasserts
+ * the line so the next increment can trigger again. If another tick lands
+ * before the clear takes effect, the RTL's set-dominates-clear re-sets
+ * pending and the line stays high - no increment is lost; at most events
+ * coalesce (read() returns the current count; userspace computes deltas).
+ */
+static irqreturn_t tkemp_irq_handler(int irq, void *dev_id)
+{
+    struct tkemp_counter *tc = dev_id;
+
+    writel(1, tc->regs + REG_IRQ_STATUS);
+    wake_up_interruptible(&tc->wq);
+    return IRQ_HANDLED;
+}
+
 static unsigned int tkemp_poll(struct file *filp, struct poll_table_struct *wait)
 {
-    /* TODO: no interrupt source yet. When the hardware IRQ is wired:
-     *   - request_irq() in probe; handler calls wake_up_interruptible(&tc->wq)
-     *   - poll_wait(filp, &tc->wq, wait); here
-     *   - return POLLIN when an event is pending.
-     * For now there are no events, so report none.
-     */
-    (void)filp;
-    (void)wait;
-    return 0;
+    struct tkemp_counter *tc = filp->private_data;
+    unsigned int mask = 0;
+
+    poll_wait(filp, &tc->wq, wait);
+    /* The hardware pending bit is the source of truth: set by the last
+     * increment, stays set until the handler W1Cs it. */
+    if (readl(tc->regs + REG_IRQ_STATUS) & 1)
+        mask = EPOLLIN | EPOLLRDNORM;
+    return mask;
 }
 
 static int tkemp_open(struct inode *inode, struct file *filp)
@@ -176,7 +196,17 @@ static int tkemp_probe(struct platform_device *pdev)
         return PTR_ERR(tc->regs);
 
     init_waitqueue_head(&tc->wq);
-    /* TODO: request_irq() here once the hardware interrupt is wired. */
+
+    tc->irq = platform_get_irq(pdev, 0);
+    if (tc->irq < 0) {
+        dev_err(&pdev->dev, "no interrupt resource (%d)\n", tc->irq);
+        return tc->irq;
+    }
+    ret = request_irq(tc->irq, tkemp_irq_handler, 0, "tkemp-counter", tc);
+    if (ret) {
+        dev_err(&pdev->dev, "request_irq(%d) failed: %d\n", tc->irq, ret);
+        return ret;
+    }
 
     tc->miscdev.minor = MISC_DYNAMIC_MINOR;
     tc->miscdev.name  = "tkemp-counter";
@@ -185,6 +215,7 @@ static int tkemp_probe(struct platform_device *pdev)
     ret = misc_register(&tc->miscdev);
     if (ret) {
         dev_err(&pdev->dev, "misc_register failed: %d\n", ret);
+        free_irq(tc->irq, tc);
         return ret;
     }
 
@@ -198,7 +229,7 @@ static void tkemp_remove(struct platform_device *pdev)
 {
     struct tkemp_counter *tc = platform_get_drvdata(pdev);
 
-    /* TODO: free_irq() once the interrupt is wired. */
+    free_irq(tc->irq, tc);
     misc_deregister(&tc->miscdev);
     tkemp_tc = NULL;
 }
@@ -273,4 +304,4 @@ static struct platform_driver tkemp_driver = {
 module_platform_driver(tkemp_driver);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("tkemp counter AXI slave: char device for COUNTER/BASE/HEARTBEAT");
+MODULE_DESCRIPTION("tkemp counter AXI slave: char device for COUNTER/BASE/IRQ_STATUS/HEARTBEAT");

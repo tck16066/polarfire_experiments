@@ -8,6 +8,8 @@
             tkemp-counter@60020000 {
                 compatible = "tkemp,counter";
                 reg = <0x0 0x60020000 0x0 0x470>;
+                interrupt-parent = <&plic>;
+                interrupts = <119>; /* MSS_INT_F2M[1] -> PLIC 118 + 1 */
                 status = "okay";
             };
         };
