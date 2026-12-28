@@ -48,6 +48,7 @@ struct tkemp_counter {
     struct miscdevice  miscdev;
     wait_queue_head_t  wq;   /* woken by the IRQ handler on each increment */
     int                irq;
+    atomic_t           irq_event; /* set by IRQ, cleared when counter is consumed */
 };
 
 /* Single counter device in this system. */
@@ -73,6 +74,7 @@ static ssize_t tkemp_read(struct file *filp, char __user *buf, size_t len, loff_
     if (copy_to_user(buf, kbuf, n))
         return -EFAULT;
     *ppos += n;
+    atomic_set(&tc->irq_event, 0);
     return n;
 }
 
@@ -104,6 +106,7 @@ static long tkemp_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
         val = readl(tc->regs + REG_COUNTER);
         if (copy_to_user((u32 __user *)arg, &val, sizeof(val)))
             return -EFAULT;
+        atomic_set(&tc->irq_event, 0);
         return 0;
     case TKEMP_IOC_GET_BASE:
         val = readl(tc->regs + REG_BASE);
@@ -137,6 +140,7 @@ static irqreturn_t tkemp_irq_handler(int irq, void *dev_id)
 {
     struct tkemp_counter *tc = dev_id;
 
+    atomic_set(&tc->irq_event, 1);
     writel(1, tc->regs + REG_IRQ_STATUS);
     wake_up_interruptible(&tc->wq);
     return IRQ_HANDLED;
@@ -148,9 +152,9 @@ static unsigned int tkemp_poll(struct file *filp, struct poll_table_struct *wait
     unsigned int mask = 0;
 
     poll_wait(filp, &tc->wq, wait);
-    /* The hardware pending bit is the source of truth: set by the last
-     * increment, stays set until the handler W1Cs it. */
-    if (readl(tc->regs + REG_IRQ_STATUS) & 1)
+    /* The handler sets this software event before W1C clears the hardware
+     * pending bit, so poll() must not test the cleared hardware bit. */
+    if (atomic_read(&tc->irq_event))
         mask = EPOLLIN | EPOLLRDNORM;
     return mask;
 }
@@ -196,6 +200,7 @@ static int tkemp_probe(struct platform_device *pdev)
         return PTR_ERR(tc->regs);
 
     init_waitqueue_head(&tc->wq);
+    atomic_set(&tc->irq_event, 0);
 
     tc->irq = platform_get_irq(pdev, 0);
     if (tc->irq < 0) {
