@@ -7,6 +7,7 @@
  *   0x04 BASE       RW  base offset; byte-strobed store; sysfs "base" attr (RW) + char write
  *   0x08 IRQ_STATUS RO  1 = increment pending since last W1C; write 1 clears (W1C)
  *   0x0C HEARTBEAT  RO  increments every ACLK (125 MHz) - liveness
+ *   0x10-0x20 MBX0..MBX4  RW  general-purpose debug mailboxes (sysfs mbx0..mbx4)
  *
  * Char device /dev/tkemp-counter (misc):
  *   read()   -> COUNTER as decimal ASCII (cat-friendly)
@@ -36,6 +37,11 @@
 #define REG_BASE       0x04
 #define REG_IRQ_STATUS 0x08
 #define REG_HEARTBEAT  0x0C
+#define REG_MBX0       0x10
+#define REG_MBX1       0x14
+#define REG_MBX2       0x18
+#define REG_MBX3       0x1C
+#define REG_MBX4       0x20
 
 #define TKEMP_IOC_MAGIC 'k'
 #define TKEMP_IOC_GET_COUNTER    _IOR(TKEMP_IOC_MAGIC, 1, u32)
@@ -240,9 +246,9 @@ static void tkemp_remove(struct platform_device *pdev)
 }
 
 /*
- * sysfs: expose COUNTER (read-only) and BASE (read-write) as
- * cat-able attributes at
- * /sys/bus/platform/devices/60020000.tkemp-counter/{counter,base}
+ * sysfs: expose COUNTER (read-only), BASE (read-write) and the five debug
+ * mailboxes (read-write, hex I/O) as cat-able attributes at
+ * /sys/bus/platform/devices/60020000.tkemp-counter/{counter,base,mbx0..mbx4}
  */
 static ssize_t counter_show(struct device *dev,
                 struct device_attribute *attr, char *buf)
@@ -275,9 +281,124 @@ static ssize_t base_store(struct device *dev,
 }
 static DEVICE_ATTR_RW(base);
 
+static ssize_t mbx0_show(struct device *dev,
+             struct device_attribute *attr, char *buf)
+{
+    struct tkemp_counter *tc = dev_get_drvdata(dev);
+
+    return sysfs_emit(buf, "0x%08x\n", readl(tc->regs + REG_MBX0));
+}
+
+static ssize_t mbx0_store(struct device *dev,
+              struct device_attribute *attr,
+              const char *buf, size_t count)
+{
+    struct tkemp_counter *tc = dev_get_drvdata(dev);
+    unsigned int val;
+
+    if (kstrtouint(buf, 0, &val))
+        return -EINVAL;
+    writel(val, tc->regs + REG_MBX0);
+    return count;
+}
+static DEVICE_ATTR_RW(mbx0);
+
+static ssize_t mbx1_show(struct device *dev,
+             struct device_attribute *attr, char *buf)
+{
+    struct tkemp_counter *tc = dev_get_drvdata(dev);
+
+    return sysfs_emit(buf, "0x%08x\n", readl(tc->regs + REG_MBX1));
+}
+
+static ssize_t mbx1_store(struct device *dev,
+              struct device_attribute *attr,
+              const char *buf, size_t count)
+{
+    struct tkemp_counter *tc = dev_get_drvdata(dev);
+    unsigned int val;
+
+    if (kstrtouint(buf, 0, &val))
+        return -EINVAL;
+    writel(val, tc->regs + REG_MBX1);
+    return count;
+}
+static DEVICE_ATTR_RW(mbx1);
+
+static ssize_t mbx2_show(struct device *dev,
+             struct device_attribute *attr, char *buf)
+{
+    struct tkemp_counter *tc = dev_get_drvdata(dev);
+
+    return sysfs_emit(buf, "0x%08x\n", readl(tc->regs + REG_MBX2));
+}
+
+static ssize_t mbx2_store(struct device *dev,
+              struct device_attribute *attr,
+              const char *buf, size_t count)
+{
+    struct tkemp_counter *tc = dev_get_drvdata(dev);
+    unsigned int val;
+
+    if (kstrtouint(buf, 0, &val))
+        return -EINVAL;
+    writel(val, tc->regs + REG_MBX2);
+    return count;
+}
+static DEVICE_ATTR_RW(mbx2);
+
+static ssize_t mbx3_show(struct device *dev,
+             struct device_attribute *attr, char *buf)
+{
+    struct tkemp_counter *tc = dev_get_drvdata(dev);
+
+    return sysfs_emit(buf, "0x%08x\n", readl(tc->regs + REG_MBX3));
+}
+
+static ssize_t mbx3_store(struct device *dev,
+              struct device_attribute *attr,
+              const char *buf, size_t count)
+{
+    struct tkemp_counter *tc = dev_get_drvdata(dev);
+    unsigned int val;
+
+    if (kstrtouint(buf, 0, &val))
+        return -EINVAL;
+    writel(val, tc->regs + REG_MBX3);
+    return count;
+}
+static DEVICE_ATTR_RW(mbx3);
+
+static ssize_t mbx4_show(struct device *dev,
+             struct device_attribute *attr, char *buf)
+{
+    struct tkemp_counter *tc = dev_get_drvdata(dev);
+
+    return sysfs_emit(buf, "0x%08x\n", readl(tc->regs + REG_MBX4));
+}
+
+static ssize_t mbx4_store(struct device *dev,
+              struct device_attribute *attr,
+              const char *buf, size_t count)
+{
+    struct tkemp_counter *tc = dev_get_drvdata(dev);
+    unsigned int val;
+
+    if (kstrtouint(buf, 0, &val))
+        return -EINVAL;
+    writel(val, tc->regs + REG_MBX4);
+    return count;
+}
+static DEVICE_ATTR_RW(mbx4);
+
 static struct attribute *tkemp_counter_attrs[] = {
     &dev_attr_counter.attr,
     &dev_attr_base.attr,
+    &dev_attr_mbx0.attr,
+    &dev_attr_mbx1.attr,
+    &dev_attr_mbx2.attr,
+    &dev_attr_mbx3.attr,
+    &dev_attr_mbx4.attr,
     NULL,
 };
 
@@ -309,4 +430,4 @@ static struct platform_driver tkemp_driver = {
 module_platform_driver(tkemp_driver);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("tkemp counter AXI slave: char device for COUNTER/BASE/IRQ_STATUS/HEARTBEAT");
+MODULE_DESCRIPTION("tkemp counter AXI slave: char device + sysfs for COUNTER/BASE/IRQ_STATUS/HEARTBEAT/MBX0-4");
